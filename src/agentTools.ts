@@ -15,6 +15,7 @@ import { getProjectIndex } from './projectIndex';
 
 const EXCLUDE = '**/{node_modules,.git,out,dist,build,target,.venv,venv,__pycache__,.next,coverage}/**';
 const READ_CHUNK = 400;
+const MAX_PROBLEMS = 80;
 
 export type CommandDecision = 'run' | 'skip';
 
@@ -99,7 +100,8 @@ export class WorkspaceAgentTools implements AgentTools {
     const total = doc.lineCount;
     const start = Math.max(1, numberArg(call, 'start_line') ?? 1);
     // An end before the start reads one chunk from the start rather than an upside-down range.
-    const end = Math.min(total, Math.max(start, numberArg(call, 'end_line') ?? start + READ_CHUNK - 1), start + READ_CHUNK - 1);
+    const asked = numberArg(call, 'end_line');
+    const end = Math.min(total, asked !== undefined && asked >= start ? asked : start + READ_CHUNK - 1, start + READ_CHUNK - 1);
     if (start > total) {
       return { ok: false, output: `${rel} has only ${total} lines.`, summary: `Read ${rel}: past the end` };
     }
@@ -165,12 +167,12 @@ export class WorkspaceAgentTools implements AgentTools {
       ? [[target.uri, vscode.languages.getDiagnostics(target.uri)] as [vscode.Uri, vscode.Diagnostic[]]]
       : vscode.languages.getDiagnostics();
     const lines: string[] = [];
-    for (const [uri, diagnostics] of entries) {
+    collect: for (const [uri, diagnostics] of entries) {
       for (const d of diagnostics) {
         if (d.severity > vscode.DiagnosticSeverity.Warning) { continue; }
         const level = d.severity === vscode.DiagnosticSeverity.Error ? 'error' : 'warning';
         lines.push(`${vscode.workspace.asRelativePath(uri, false)}:${d.range.start.line + 1}: ${level}: ${d.message}${d.source ? ` (${d.source})` : ''}`);
-        if (lines.length >= 80) { break; }
+        if (lines.length >= MAX_PROBLEMS) { break collect; }
       }
     }
     const errors = lines.filter(l => l.includes(': error: ')).length;

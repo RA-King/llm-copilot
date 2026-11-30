@@ -37,29 +37,38 @@ export function numberLines(code: string, firstLine: number): string {
 export function annotateDiff(diff: string): string {
   const out: string[] = [];
   let newLine = 0;
-  let inHunk = false;
+  // Lines still to come in the current hunk, old side and new side. While either
+  // is above zero, "--- x" is a removed "-- x" (an SQL comment, say), not a header.
+  let oldLeft = 0;
+  let newLeft = 0;
 
   for (const line of diff.replace(/\r\n/g, '\n').split('\n')) {
-    if (line.startsWith('diff --git')) { inHunk = false; continue; }
+    if (oldLeft > 0 || newLeft > 0) {
+      if (line.startsWith('+')) { out.push(`${String(newLine++).padStart(5)} + ${line.slice(1)}`); newLeft--; continue; }
+      if (line.startsWith('-')) { out.push(`      - ${line.slice(1)}`); oldLeft--; continue; }
+      if (line.startsWith(' ') || line === '') {
+        out.push(`${String(newLine++).padStart(5)}   ${line.slice(1)}`);
+        oldLeft--; newLeft--;
+        continue;
+      }
+      if (line.startsWith('\\')) { continue; }
+      // Anything else means the hunk ended early; read it as a header.
+      oldLeft = newLeft = 0;
+    }
+
     if (line.startsWith('+++ ')) {
       const target = line.slice(4).replace(/^b\//, '');
       if (target !== '/dev/null') { out.push(`=== ${target}`); }
       continue;
     }
-    if (line.startsWith('--- ') || line.startsWith('index ') || /^(new|deleted) file mode/.test(line)) { continue; }
 
-    const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
+    const hunk = /^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line);
     if (hunk) {
-      newLine = parseInt(hunk[1], 10);
-      inHunk = true;
+      oldLeft = hunk[1] === undefined ? 1 : parseInt(hunk[1], 10);
+      newLine = parseInt(hunk[2], 10);
+      newLeft = hunk[3] === undefined ? 1 : parseInt(hunk[3], 10);
       out.push('   …');
-      continue;
     }
-    if (!inHunk) { continue; }
-
-    if (line.startsWith('+')) { out.push(`${String(newLine++).padStart(5)} + ${line.slice(1)}`); }
-    else if (line.startsWith('-')) { out.push(`      - ${line.slice(1)}`); }
-    else if (line.startsWith(' ')) { out.push(`${String(newLine++).padStart(5)}   ${line.slice(1)}`); }
   }
   return out.join('\n');
 }

@@ -33,6 +33,36 @@ describe('annotateDiff', () => {
     const diff = 'diff --git a/x b/x\ndeleted file mode 100644\n--- a/x\n+++ /dev/null\n@@ -1 +0,0 @@\n-gone';
     expect(annotateDiff(diff)).toBe('   …\n      - gone');
   });
+
+  it('keeps removed and added lines that look like file headers', () => {
+    const diff = [
+      'diff --git a/q.sql b/q.sql',
+      '--- a/q.sql',
+      '+++ b/q.sql',
+      '@@ -1,3 +1,3 @@',
+      '--- old comment',
+      '+++ counter',
+      ' select 1;',
+      ' from t;',
+    ].join('\n');
+    expect(annotateDiff(diff)).toBe([
+      '=== q.sql',
+      '   …',
+      '      - -- old comment',
+      '    1 + ++ counter',
+      '    2   select 1;',
+      '    3   from t;',
+    ].join('\n'));
+  });
+
+  it('reads the next file after a hunk ends', () => {
+    const diff = [
+      'diff --git a/a b/a', '--- a/a', '+++ b/a', '@@ -1 +1 @@', '-x', '+y',
+      '\\ No newline at end of file',
+      'diff --git a/b b/b', '--- a/b', '+++ b/b', '@@ -5,0 +6,1 @@', '+z',
+    ].join('\n');
+    expect(annotateDiff(diff)).toBe(['=== a', '   …', '      - x', '    1 + y', '=== b', '   …', '    6 + z'].join('\n'));
+  });
 });
 
 describe('parseReviewFindings', () => {
