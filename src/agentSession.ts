@@ -46,6 +46,8 @@ export interface AgentOptions {
   /** Characters of conversation kept before old tool results are blanked. */
   historyBudget: number;
   environment: string;
+  /** Messages the user typed while the run was going, taken before each model turn. */
+  steer?: () => string[];
 }
 
 export async function runAgent(
@@ -57,9 +59,20 @@ export async function runAgent(
     { role: 'user', content: task },
   ];
   let malformed = 0;
+  const takeSteering = (): boolean => {
+    const notes = options.steer?.() ?? [];
+    if (notes.length === 0) { return false; }
+    const text = notes.map(n => `The user adds, while you work: ${n}`).join('\n\n');
+    const last = messages[messages.length - 1];
+    // Two user turns in a row are refused by some providers, so join a pending one.
+    if (last.role === 'user') { messages[messages.length - 1] = { role: 'user', content: `${last.content}\n\n${text}` }; }
+    else { messages.push({ role: 'user', content: text }); }
+    return true;
+  };
 
   for (let step = 1; step <= options.maxSteps; step++) {
     if (signal.aborted) { return { status: 'stopped', summary: '', steps: step - 1 }; }
+    takeSteering();
     observer.turnStarted(step);
 
     let streamed = '';
@@ -86,6 +99,8 @@ export async function runAgent(
       continue;
     }
     if (!parsed.call) {
+      // Something typed while this answer was streaming still deserves a turn.
+      if (step < options.maxSteps && takeSteering()) { continue; }
       return { status: 'done', summary: parsed.text, steps: step };
     }
 
