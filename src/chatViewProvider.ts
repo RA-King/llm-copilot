@@ -60,6 +60,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
   private readonly agentRuns = new Map<string, WorkspaceAgentTools>();
   /** Where each typed turn starts in the history, so editing one can rewind to it. */
   private readonly turnStarts = new Map<number, number>();
+  /** What the user typed for the agent run in progress; it reads these before its next turn. */
+  private steering: string[] = [];
   private nextId = 1;
 
   constructor(
@@ -93,6 +95,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
         break;
       case 'stop':
         this.running?.abort();
+        break;
+      case 'steer':
+        if (typeof message.text === 'string' && message.text.trim()) { this.steering.push(message.text.trim()); }
         break;
       case 'clearHistory':
         this.clear();
@@ -141,6 +146,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
     for (const resolve of this.approvals.values()) { resolve('skip'); }
     this.approvals.clear();
     this.running = undefined;
+    this.steering = [];
     this.conversationHistory = [];
     this.turnStarts.clear();
     this._view?.webview.postMessage({ type: 'historyCleared' });
@@ -221,6 +227,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
       return;
     }
 
+    this.dropUnanswered();
     this.conversationHistory.push({ role: 'user', content: finalText });
     await this.respond(
       [{ role: 'system', content: SYSTEM_PROMPT }, ...this.conversationHistory],
@@ -307,6 +314,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
     const cfg = vscode.workspace.getConfiguration('llmCopilot');
     const tools = new WorkspaceAgentTools(root, command => this.confirm(command), cfg.get('agent.commandTimeoutSeconds', 120) * 1000);
     const runId = `run-${this.nextId++}`;
+    this.steering = [];
+    const steered: string[] = [];
 
     let toolId = 0;
     const observer: AgentObserver = {
@@ -316,7 +325,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
       toolFinished: (_call, outcome) => this.post({ type: 'agentTool', id: toolId, state: outcome.ok ? 'ok' : 'failed', label: outcome.summary }),
     };
 
-    this.post({ type: 'agentStart', used });
+    this.post({ type: 'agentStart', used, runId });
     const history = this.conversationHistory.slice(-6).map(m => `${m.role === 'user' ? 'User' : 'Assistant'}: ${m.content.slice(0, 1500)}`).join('\n\n');
     const fullTask = history ? `Earlier in this conversation:\n${history}\n\nThe task:\n${task}` : task;
 
@@ -326,13 +335,22 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
       maxSteps: cfg.get('agent.maxSteps', 25),
       historyBudget: 60000,
       environment: this.environment(),
+      steer: () => {
+        if (this.running !== controller) { return []; }
+        const taken = this.steering.splice(0);
+        steered.push(...taken);
+        return taken;
+      },
     }, controller.signal);
 
-    // A newer request that took over has its own approvals; ours were answered when it aborted this run.
-    if (this.running === controller) {
+    // A newer request that took over has its own approvals and its own place in
+    // the conversation; ours were answered when it aborted this run.
+    const current = this.running === controller;
+    if (current) {
       for (const resolve of this.approvals.values()) { resolve('skip'); }
       this.approvals.clear();
       this.running = undefined;
+      this.steering = [];
     }
 
     const changes = tools.changes();
@@ -342,8 +360,11 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
     }
     const summary = result.status === 'error' ? `The run failed: ${result.summary}`
       : result.status === 'stopped' ? 'Stopped.' : result.summary;
-    this.conversationHistory.push({ role: 'user', content: task });
-    this.conversationHistory.push({ role: 'assistant', content: summary || '(no summary)' });
+    if (current) {
+      const asked = steered.length ? `${task}\n\nAdded while it worked:\n${steered.map(s => `- ${s}`).join('\n')}` : task;
+      this.conversationHistory.push({ role: 'user', content: asked });
+      this.conversationHistory.push({ role: 'assistant', content: summary || '(no summary)' });
+    }
     this.post({
       type: 'agentDone', status: result.status, summary, steps: result.steps, runId,
       changes: changes.map(c => ({ path: c.path, created: c.original === null })),
@@ -509,6 +530,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
     await this.reveal();
 
     const question = [...messages].reverse().find(m => m.role === 'user');
+    this.dropUnanswered();
     this.conversationHistory.push({ role: 'user', content: question?.content ?? display });
 
     this._view?.webview.postMessage({ type: 'seedUser', text: display });
@@ -559,6 +581,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 <div id="messages"></div>
 
 <div id="suggestions" hidden></div>
+
+<div id="queue" hidden></div>
 
 <div id="context-bar">
   <select id="mode" title="Ask answers questions; Agent reads, edits and runs commands to finish a task">

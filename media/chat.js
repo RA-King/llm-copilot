@@ -7,6 +7,7 @@
   const includeContextEl = /** @type {HTMLInputElement} */ (document.getElementById('include-context'));
   const suggestionsEl = document.getElementById('suggestions');
   const modeEl = /** @type {HTMLSelectElement} */ (document.getElementById('mode'));
+  const queueEl = document.getElementById('queue');
 
   let busy = false;
   let thinkingEl = null;
@@ -23,6 +24,9 @@
   let agent = null;
   /** Typed questions, numbered so the extension can rewind the history to one. */
   let nextTurn = 1;
+  /** Messages typed while a reply was still coming, sent one by one once it is done. */
+  const queued = [];
+  const isMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 
   const SHELL_LANGS = new Set(['sh', 'bash', 'zsh', 'shell', 'console', 'powershell', 'ps1', 'pwsh', 'cmd', 'fish']);
 
@@ -161,7 +165,39 @@
     busy = value;
     sendBtn.textContent = value ? 'Stop' : 'Send';
     sendBtn.classList.toggle('stop', value);
+    updatePlaceholder();
+    // Let the message that finished the reply be handled in full before the next one starts.
+    if (!value && queued.length) { setTimeout(sendQueued, 0); }
   }
+
+  function updatePlaceholder() {
+    const queueKey = (isMac ? 'Cmd' : 'Ctrl') + '+Enter';
+    if (busy && agent) { inputEl.placeholder = 'Enter steers the agent now · ' + queueKey + ' queues for after it finishes'; }
+    else if (busy) { inputEl.placeholder = 'Enter queues a follow-up for when this reply is done'; }
+    else if (modeEl.value === 'agent') { inputEl.placeholder = 'Describe a task — the agent reads, edits and runs commands to finish it'; }
+    else { inputEl.placeholder = 'Ask about your code... (Shift+Enter for new line)'; }
+  }
+
+  function sendQueued() {
+    if (busy || !queued.length) { return; }
+    submit(queued.shift());
+    renderQueue();
+  }
+
+  function renderQueue() {
+    queueEl.hidden = queued.length === 0;
+    queueEl.innerHTML = queued.map((text, i) =>
+      '<div class="queued"><span class="queued-label">Queued</span><span class="queued-text" title="' + escapeHtml(text) + '">' +
+      escapeHtml(text) + '</span><button class="msg-btn" data-index="' + i + '" title="Take it back out of the queue">✕</button></div>'
+    ).join('');
+  }
+
+  queueEl.addEventListener('click', (e) => {
+    const button = /** @type {HTMLElement} */ (e.target).closest('button[data-index]');
+    if (!button) { return; }
+    queued.splice(Number(button.getAttribute('data-index')), 1);
+    renderQueue();
+  });
 
   function renderLive() {
     renderQueued = false;
@@ -172,15 +208,36 @@
     if (nearBottom) { scrollDown(); }
   }
 
-  function sendMessage() {
-    if (busy) { vscode.postMessage({ type: 'stop' }); return; }
+  /**
+   * Enter while idle sends. While a reply is coming, an empty box stops it; text
+   * steers a running agent, or waits in the queue — always the queue with
+   * Ctrl/Cmd+Enter.
+   */
+  function sendMessage(queue) {
     const text = inputEl.value.trim();
+    if (busy && !text) { vscode.postMessage({ type: 'stop' }); return; }
     if (!text) { return; }
     hideSuggestions();
-    const turn = nextTurn++;
-    addMessage('user', text, turn);
+    takeInput();
+    if (!busy) { submit(text); return; }
+    if (agent && !queue) {
+      const bubble = addMessage('user', text);
+      bubble.classList.add('msg-steer');
+      vscode.postMessage({ type: 'steer', text });
+      return;
+    }
+    queued.push(text);
+    renderQueue();
+  }
+
+  function takeInput() {
     inputEl.value = '';
     inputEl.style.height = 'auto';
+  }
+
+  function submit(text) {
+    const turn = nextTurn++;
+    addMessage('user', text, turn);
     setBusy(true);
     showThinking();
     vscode.postMessage({ type: 'chat', text, turn, includeContext: includeContextEl.checked });
@@ -237,7 +294,10 @@
 
   // ── Events ────────────────────────────────────────────────────────────────
 
-  sendBtn.addEventListener('click', sendMessage);
+  // The button stops whatever is running; typing more goes through Enter.
+  sendBtn.addEventListener('click', () => {
+    if (busy) { vscode.postMessage({ type: 'stop' }); } else { sendMessage(false); }
+  });
 
   inputEl.addEventListener('keydown', (e) => {
     if (suggestions.length) {
@@ -257,7 +317,7 @@
     }
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
-      sendMessage();
+      sendMessage(e.ctrlKey || e.metaKey);
     }
   });
 
@@ -376,6 +436,8 @@
         references = msg.references;
         break;
       case 'historyCleared':
+        queued.length = 0;
+        renderQueue();
         agent = null;
         messagesEl.innerHTML = '';
         codeBlocks.length = 0;
@@ -405,9 +467,7 @@
 
   function setMode(mode) {
     modeEl.value = mode;
-    inputEl.placeholder = mode === 'agent'
-      ? 'Describe a task — the agent reads, edits and runs commands to finish it'
-      : 'Ask about your code... (Shift+Enter for new line)';
+    updatePlaceholder();
     vscode.postMessage({ type: 'setMode', mode });
     try { vscode.setState({ ...(vscode.getState() || {}), mode }); } catch { /* no state store */ }
   }
@@ -431,7 +491,8 @@
           used.textContent = 'Used ' + msg.used.join(' · ');
           content.appendChild(used);
         }
-        agent = { content, text: null, steps: {} };
+        agent = { content, text: null, textBlocks: codeBlocks.length, steps: {}, runId: msg.runId };
+        updatePlaceholder();
         break;
       }
       case 'agentTurn': {
@@ -440,10 +501,15 @@
         agent.text = document.createElement('div');
         agent.text.className = 'agent-text';
         agent.content.appendChild(agent.text);
+        agent.textBlocks = codeBlocks.length;
         break;
       }
       case 'agentText':
-        if (agent && agent.text) { agent.text.innerHTML = renderMarkdown(msg.text); }
+        if (agent && agent.text) {
+          // Each update re-renders the turn, so its code blocks replace the last render's.
+          codeBlocks.length = agent.textBlocks;
+          agent.text.innerHTML = renderMarkdown(msg.text);
+        }
         break;
       case 'agentTool': {
         if (!agent) { return; }
@@ -472,7 +538,8 @@
         break;
       }
       case 'agentDone': {
-        if (!agent) { setBusy(false); return; }
+        // A run that was cleared away, or replaced, has nothing left on screen to finish.
+        if (!agent || agent.runId !== msg.runId) { return; }
         if (agent.text && !agent.text.textContent.trim()) { agent.text.remove(); }
         if (msg.status !== 'done' && msg.summary) {
           const note = document.createElement('div');
@@ -490,12 +557,27 @@
             '<div class="changes-actions"><button class="insert-btn" data-action="undo" data-run="' + msg.runId + '">Undo all</button></div>';
           agent.content.appendChild(card);
         }
-        const steps = document.createElement('div');
-        steps.className = 'used';
-        steps.textContent = msg.steps + ' step' + (msg.steps === 1 ? '' : 's');
-        agent.content.appendChild(steps);
+        const label = msg.steps + ' step' + (msg.steps === 1 ? '' : 's');
+        const lines = Array.from(agent.content.querySelectorAll(':scope > .agent-step'));
+        if (lines.length) {
+          // The tool calls fold away once the run is over; the result stays in view.
+          const fold = document.createElement('details');
+          fold.className = 'agent-steps';
+          const summary = document.createElement('summary');
+          const failed = lines.filter(l => l.classList.contains('failed')).length;
+          summary.textContent = label + ' · ' + lines.length + ' tool call' + (lines.length === 1 ? '' : 's') +
+            (failed ? ' (' + failed + ' failed)' : '');
+          fold.appendChild(summary);
+          lines[0].before(fold);
+          lines.forEach(l => fold.appendChild(l));
+        } else {
+          const steps = document.createElement('div');
+          steps.className = 'used';
+          steps.textContent = label;
+          agent.content.appendChild(steps);
+        }
         agent = null;
-        setBusy(false);
+        if (!live) { setBusy(false); } else { updatePlaceholder(); }
         scrollDown();
         break;
       }

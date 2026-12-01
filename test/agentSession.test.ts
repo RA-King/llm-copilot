@@ -105,4 +105,46 @@ describe('runAgent', () => {
     const result = await runAgent('t', model, fakeTools(() => ({ ok: true, output: '', summary: '' })), recorder(), OPTIONS, new AbortController().signal);
     expect(result).toEqual({ status: 'error', summary: 'script ran out', steps: 1 });
   });
+
+  describe('steering', () => {
+    it('adds what the user typed to the next turn, joined to the tool result', async () => {
+      const model = scripted([call('read_file', { path: 'a.ts' }), 'Done.']);
+      const tools = fakeTools(() => ({ ok: true, output: 'contents', summary: 'read' }));
+      const typed: string[] = [];
+      const steer = () => typed.splice(0);
+      const observer = recorder();
+      observer.toolFinished = () => { typed.push('use tabs, not spaces'); };
+
+      await runAgent('t', model, tools, observer, { ...OPTIONS, steer }, new AbortController().signal);
+
+      const sent = model.seen[1];
+      expect(sent[sent.length - 1]).toEqual({
+        role: 'user',
+        content: 'Result of read_file:\ncontents\n\nThe user adds, while you work: use tabs, not spaces',
+      });
+      expect(sent.filter(m => m.role === 'user')).toHaveLength(2);
+    });
+
+    it('gives a message typed during the final answer one more turn', async () => {
+      const typed = ['also update the README'];
+      let answered = 0;
+      const model = scripted(['All done.', 'README updated too.']);
+      const steer = () => (answered++ === 1 ? typed.splice(0) : []);
+
+      const result = await runAgent('t', model, fakeTools(() => ({ ok: true, output: '', summary: '' })), recorder(),
+        { ...OPTIONS, steer }, new AbortController().signal);
+
+      expect(result).toEqual({ status: 'done', summary: 'README updated too.', steps: 2 });
+      expect(model.seen[1][model.seen[1].length - 1]).toEqual({ role: 'user', content: 'The user adds, while you work: also update the README' });
+      expect(model.seen[1][model.seen[1].length - 2]).toEqual({ role: 'assistant', content: 'All done.' });
+    });
+
+    it('finishes normally when nothing was typed', async () => {
+      const model = scripted(['Nothing to do.']);
+      const result = await runAgent('t', model, fakeTools(() => ({ ok: true, output: '', summary: '' })), recorder(),
+        { ...OPTIONS, steer: () => [] }, new AbortController().signal);
+      expect(result.status).toBe('done');
+      expect(model.seen).toHaveLength(1);
+    });
+  });
 });
