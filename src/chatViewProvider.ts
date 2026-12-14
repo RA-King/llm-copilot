@@ -7,6 +7,7 @@ import { getProjectIndex } from './projectIndex';
 import { git, repositoryRoot } from './workflowCommands';
 import { runAgent, AgentObserver } from './agentSession';
 import { CommandDecision, OriginalContentProvider, WorkspaceAgentTools } from './agentTools';
+import { CommandRules, judgeCommand } from './commandApproval';
 import * as os from 'os';
 
 const SYSTEM_PROMPT =
@@ -44,6 +45,8 @@ const REFERENCES: { name: string; description: string }[] = [
   { name: '#terminalLastCommand', description: 'Attach the last failure from the terminal or debugger' },
 ];
 
+const WORKSPACE_COMMANDS_KEY = 'llmCopilot.agent.allowedCommands';
+
 export interface LastFailure { origin: string; text: string }
 
 export class ChatViewProvider implements vscode.WebviewViewProvider {
@@ -53,7 +56,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
   private running?: AbortController;
   private promptFiles: PromptFile[] = [];
   private mode: 'ask' | 'agent' = 'ask';
-  /** Commands the user said to always run, for the rest of this window's life. */
+  /** Commands the user allowed for the rest of this window's life. */
   private readonly allowedCommands = new Set<string>();
   private readonly approvals = new Map<string, (decision: CommandDecision) => void>();
   /** Finished agent runs whose changes can still be diffed or undone. */
@@ -67,7 +70,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
   constructor(
     private readonly _extensionUri: vscode.Uri,
     private readonly lastFailure: () => LastFailure | undefined = () => undefined,
-    private readonly originals: OriginalContentProvider = new OriginalContentProvider()
+    private readonly originals: OriginalContentProvider = new OriginalContentProvider(),
+    /** Where commands allowed for this workspace are kept between sessions. */
+    private readonly workspaceState?: vscode.Memento
   ) {}
 
   resolveWebviewView(
@@ -128,7 +133,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
       case 'approve': {
         const resolve = this.approvals.get(message.id);
         this.approvals.delete(message.id);
-        if (message.always && message.command) { this.allowedCommands.add(message.command); }
+        if (message.decision === 'run' && typeof message.command === 'string') {
+          if (message.scope === 'session') { this.allowedCommands.add(message.command); }
+          if (message.scope === 'workspace') { await this.allowInWorkspace(message.command); }
+        }
         resolve?.(message.decision === 'run' ? 'run' : 'skip');
         break;
       }
@@ -290,17 +298,40 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
     return lines.join('\n');
   }
 
+  /** Drop every command allowed from the chat, this session's and this workspace's. */
+  async forgetAllowedCommands(): Promise<number> {
+    const count = new Set([...this.allowedCommands, ...this.workspaceCommands()]).size;
+    this.allowedCommands.clear();
+    await this.workspaceState?.update(WORKSPACE_COMMANDS_KEY, undefined);
+    return count;
+  }
+
+  private workspaceCommands(): string[] {
+    return this.workspaceState?.get<string[]>(WORKSPACE_COMMANDS_KEY, []) ?? [];
+  }
+
+  private async allowInWorkspace(command: string): Promise<void> {
+    const list = this.workspaceCommands();
+    if (!list.includes(command)) { await this.workspaceState?.update(WORKSPACE_COMMANDS_KEY, [...list, command]); }
+  }
+
   private confirm(command: string): Promise<CommandDecision> {
-    if (this.allowedCommands.has(command)) { return Promise.resolve('run'); }
-    const id = `approval-${this.nextId++}`;
-    this.post({ type: 'agentApproval', id, command });
     const signal = this.running?.signal;
+    if (signal?.aborted) { return Promise.resolve('skip'); }
+    const rules = vscode.workspace.getConfiguration('llmCopilot').get<CommandRules>('agent.autoApprove', {});
+    const verdict = judgeCommand(command, rules);
+    if (verdict === 'deny') { return Promise.resolve('blocked'); }
+    if (verdict === 'allow' || this.allowedCommands.has(command) || this.workspaceCommands().includes(command)) {
+      return Promise.resolve('run');
+    }
+    const id = `approval-${this.nextId++}`;
+    this.post({ type: 'agentApproval', id, command, canRemember: !!this.workspaceState });
     return new Promise(resolve => {
       this.approvals.set(id, resolve);
       // Stopping the run answers any question still waiting on the user.
       signal?.addEventListener('abort', () => {
         if (this.approvals.delete(id)) { resolve('skip'); }
-      });
+      }, { once: true });
     });
   }
 
