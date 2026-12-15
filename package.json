@@ -119,6 +119,10 @@
         "title": "LLM Copilot: Clear Review Comments"
       },
       {
+        "command": "llmCopilot.forgetAllowedCommands",
+        "title": "LLM Copilot: Forget Commands Allowed for the Agent"
+      },
+      {
         "command": "llmCopilot.generatePullRequestDescription",
         "title": "LLM Copilot: Generate Pull Request Description"
       },
@@ -494,6 +498,39 @@
           "minimum": 5,
           "maximum": 1800,
           "description": "How long a command the agent runs (after you approve it) may take before it is stopped."
+        },
+        "llmCopilot.agent.autoApprove": {
+          "type": "object",
+          "default": {},
+          "additionalProperties": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "markdownDescription": "Commands the agent may run without asking (`true`) or may never run (`false`). Each key is a command prefix such as `npm test`, or a regular expression written as `/^git (status|diff)\\b/`. A chained command line (`a && b`, `a | b`) runs without asking only if every part is allowed, and is refused if any part is refused. Refusals win over everything, including commands you allowed from the chat.",
+          "examples": [
+            {
+              "npm test": true,
+              "git status": true,
+              "rm": false
+            }
+          ]
+        },
+        "llmCopilot.review.minimumSeverity": {
+          "type": "string",
+          "enum": [
+            "info",
+            "warning",
+            "error"
+          ],
+          "enumDescriptions": [
+            "Show every review comment",
+            "Hide info-level comments",
+            "Only show errors"
+          ],
+          "default": "info",
+          "description": "Least severe review comment to show in the Problems panel. Possible secrets are always shown."
         },
         "llmCopilot.claudeCodeBaseUrl": {
           "type": "string",

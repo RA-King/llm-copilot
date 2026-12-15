@@ -659,13 +659,21 @@ Switch the picker under the conversation from **Ask** to **Agent**, or start a m
 | Look around | List files, read them in parts, search their contents, find where a symbol is declared |
 | Change things | Replace one exact passage of a file, or create or rewrite a whole file |
 | Check its work | Read the errors and warnings the language servers report for the files it edited |
-| Run commands | Tests, builds, linters, package installs — **each command waits for you** to choose *Run*, *Always run this* (for the rest of the session) or *Skip* |
+| Run commands | Tests, builds, linters, package installs — **each command waits for you** to choose *Run*, *Allow this session*, *Always in this workspace* or *Skip*, unless `agent.autoApprove` already allows or refuses it |
 
 Edits are applied and saved as it goes, so a test it runs sees them. When it finishes, the reply lists every file it touched. **Diff** opens each file against how it was before, and **Undo all** puts every file back, deleting any it created. **Stop** ends the run at once, along with anything a running command started, and a command waiting for approval counts as skipped. If the agent writes something that looks like a key, token or password into a file, the step says so and the agent is told to read it from configuration instead.
 
 You don't have to wait for it to finish. Typing while it works and pressing **Enter** steers the run: the agent reads your message before its next step, or after the answer it was writing. **Ctrl+Enter** (**Cmd+Enter** on macOS) queues the message instead, to be sent as a new request once the run is over, and pressing Enter during an Ask reply queues it the same way. Queued messages sit above the input box, where **✕** takes one back out. When the run ends its tool calls fold into a single "*N* steps" line, which you can click to open again.
 
 It works with every provider, because tool calls are written as plain tagged blocks rather than through a provider's native function calling. Larger models follow the protocol much more reliably than small local ones. The run stops after `agent.maxSteps` tool calls (25), and a command is stopped after `agent.commandTimeoutSeconds` (120). Repository instructions and `#` references apply to agent tasks as they do to questions.
+
+`agent.autoApprove` takes the same shape as Copilot's terminal auto-approve setting — a command prefix or `/regex/` mapped to `true` (run without asking) or `false` (never run):
+
+```json
+"llmCopilot.agent.autoApprove": { "npm test": true, "git status": true, "/^git (log|diff)\\b/": true, "rm": false }
+```
+
+A chained line such as `npm ci && npm test` runs without asking only when every part is allowed, and anything with `$(…)` or backticks always asks. *LLM Copilot: Forget Commands Allowed for the Agent* clears what you allowed from the chat.
 
 ### 4. Selection actions — work on highlighted code
 
@@ -870,7 +878,7 @@ Every error and warning — from TypeScript, ESLint, Pylance, rust-analyzer, or 
 ### 14. Code review
 
 - **`LLM Copilot: Review Selection`** reviews the selection, or the whole file when nothing is selected.
-- **`LLM Copilot: Review Uncommitted Changes`** reviews every staged and unstaged change in the repository (also on the Source Control title bar).
+- **`LLM Copilot: Review Uncommitted Changes`** reviews every staged and unstaged change in the repository, new untracked files included (also on the Source Control title bar). Set `review.minimumSeverity` to `warning` or `error` to hide the minor comments.
 
 Comments appear in the **Problems** panel on the lines they are about, as errors, warnings or information by severity. **`LLM Copilot: Clear Review Comments`** removes them.
 
@@ -968,6 +976,8 @@ All settings are under the `llmCopilot.` prefix.
 | `testFramework` | string | `""` | Default test framework (blank = auto-detect). |
 | `agent.maxSteps` | number | `25` | Most tool calls the agent may make for one task (3–100). |
 | `agent.commandTimeoutSeconds` | number | `120` | How long an approved agent command may run before it is stopped. |
+| `agent.autoApprove` | object | `{}` | Commands the agent runs without asking (`true`) or never runs (`false`), by prefix or `/regex/`. |
+| `review.minimumSeverity` | string | `info` | Least severe review comment to show: `info`, `warning` or `error`. Possible secrets are always shown. |
 | `customInstructions.enabled` | boolean | `true` | Follow `.github/copilot-instructions.md`, `AGENTS.md` and `.github/instructions/*.instructions.md` in chat requests. |
 | `claudeCodeBaseUrl` | string | `http://localhost:3000` | Base URL of the Claude Code proxy. |
 | `claudeCodeApiPath` | string | `""` | Override the Claude Code API path (blank = auto-detect). |

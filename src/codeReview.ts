@@ -18,6 +18,33 @@ export interface ReviewFinding {
   message: string;
 }
 
+const RANK: Record<FindingSeverity, number> = { info: 0, warning: 1, error: 2 };
+
+/** Findings at least as severe as `minimum`; an unknown minimum keeps them all. */
+export function atLeast<T extends { severity: FindingSeverity }>(findings: T[], minimum: string): T[] {
+  const floor = RANK[minimum as FindingSeverity] ?? 0;
+  return findings.filter(f => RANK[f.severity] >= floor);
+}
+
+/**
+ * The last line a selection really covers. A selection made by dragging down
+ * a run of whole lines ends at column 0 of the line below, which it does not
+ * include.
+ */
+export function lastSelectedLine(start: { line: number }, end: { line: number; character: number }): number {
+  return end.character === 0 && end.line > start.line ? end.line - 1 : end.line;
+}
+
+/** A unified diff that adds `text` as the new file `file`, for files git does not track yet. */
+export function newFileDiff(file: string, text: string): string {
+  if (text.includes('\0')) { return ''; }
+  const body = text.replace(/\r\n/g, '\n').replace(/\n$/, '');
+  const lines = body ? body.split('\n') : [];
+  if (lines.length === 0) { return ''; }
+  return `diff --git a/${file} b/${file}\nnew file mode 100644\n--- /dev/null\n+++ b/${file}\n` +
+    `@@ -0,0 +1,${lines.length} @@\n${lines.map(l => `+${l}`).join('\n')}\n`;
+}
+
 /** Prefix each line with its one-based number, starting from `firstLine`. */
 export function numberLines(code: string, firstLine: number): string {
   const lines = code.split('\n');

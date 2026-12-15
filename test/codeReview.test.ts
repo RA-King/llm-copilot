@@ -1,4 +1,4 @@
-import { numberLines, annotateDiff, parseReviewFindings } from '../src/codeReview';
+import { numberLines, annotateDiff, parseReviewFindings, atLeast, lastSelectedLine, newFileDiff } from '../src/codeReview';
 
 describe('numberLines', () => {
   it('numbers from the given line, padded', () => {
@@ -84,5 +84,52 @@ describe('parseReviewFindings', () => {
 
   it('finds nothing in NO ISSUES', () => {
     expect(parseReviewFindings('NO ISSUES')).toEqual([]);
+  });
+});
+
+describe('atLeast', () => {
+  const findings = [
+    { line: 1, severity: 'info' as const, message: 'a' },
+    { line: 2, severity: 'warning' as const, message: 'b' },
+    { line: 3, severity: 'error' as const, message: 'c' },
+  ];
+
+  it('keeps everything at info', () => {
+    expect(atLeast(findings, 'info')).toHaveLength(3);
+  });
+
+  it('drops what is below the floor', () => {
+    expect(atLeast(findings, 'warning').map(f => f.line)).toEqual([2, 3]);
+    expect(atLeast(findings, 'error').map(f => f.line)).toEqual([3]);
+  });
+
+  it('keeps everything when the setting is not a severity', () => {
+    expect(atLeast(findings, 'loud')).toHaveLength(3);
+  });
+});
+
+describe('lastSelectedLine', () => {
+  it('leaves out the line a whole-line selection stops at', () => {
+    expect(lastSelectedLine({ line: 4 }, { line: 9, character: 0 })).toBe(8);
+  });
+
+  it('keeps a line the selection reaches into', () => {
+    expect(lastSelectedLine({ line: 4 }, { line: 9, character: 3 })).toBe(9);
+  });
+
+  it('keeps a selection inside one line', () => {
+    expect(lastSelectedLine({ line: 4 }, { line: 4, character: 0 })).toBe(4);
+  });
+});
+
+describe('newFileDiff', () => {
+  it('reads as an addition that annotateDiff numbers from 1', () => {
+    const diff = newFileDiff('src/new.ts', 'one\ntwo\n');
+    expect(annotateDiff(diff)).toBe('=== src/new.ts\n   …\n    1 + one\n    2 + two');
+  });
+
+  it('skips empty and binary files', () => {
+    expect(newFileDiff('a', '')).toBe('');
+    expect(newFileDiff('a', 'PNG\0\0')).toBe('');
   });
 });

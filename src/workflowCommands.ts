@@ -4,7 +4,8 @@ import * as path from 'path';
 import { execFile } from 'child_process';
 import { chat } from './llmProvider';
 import {
-  annotateDiff, buildReviewChangesPrompt, buildReviewSelectionPrompt, parseReviewFindings, ReviewFinding,
+  annotateDiff, atLeast, buildReviewChangesPrompt, buildReviewSelectionPrompt, lastSelectedLine, newFileDiff,
+  parseReviewFindings, ReviewFinding,
 } from './codeReview';
 import { describeSecret, scanDiff, scanText, SecretFinding } from './secretScan';
 import { buildPullRequestPrompt, buildTerminalCommandPrompt, parseTerminalSuggestion } from './assistPrompts';
@@ -49,10 +50,10 @@ export class ReviewCommands implements vscode.Disposable {
     const editor = vscode.window.activeTextEditor;
     if (!editor) { return; }
     const doc = editor.document;
+    const last = lastSelectedLine(editor.selection.start, editor.selection.end);
     const range = editor.selection.isEmpty
       ? new vscode.Range(0, 0, doc.lineCount - 1, doc.lineAt(doc.lineCount - 1).text.length)
-      : new vscode.Range(editor.selection.start.line, 0, editor.selection.end.line,
-          doc.lineAt(editor.selection.end.line).text.length);
+      : new vscode.Range(editor.selection.start.line, 0, last, doc.lineAt(last).text.length);
 
     const file = vscode.workspace.asRelativePath(doc.uri, false);
     const findings = await this.ask('Reviewing…', buildReviewSelectionPrompt(
@@ -60,7 +61,8 @@ export class ReviewCommands implements vscode.Disposable {
     if (!findings) { return; }
 
     this.diagnostics.delete(doc.uri);
-    const inRange = findings.filter(f => f.line >= range.start.line + 1 && f.line <= range.end.line + 1)
+    const inRange = atLeast(findings, minimumSeverity())
+      .filter(f => f.line >= range.start.line + 1 && f.line <= range.end.line + 1)
       .concat(secretFindings(scanText(doc.getText(range), range.start.line + 1)));
     this.diagnostics.set(doc.uri, inRange.map(f => this.toDiagnostic(doc, f)));
     this.report(inRange.length);
@@ -75,6 +77,7 @@ export class ReviewCommands implements vscode.Disposable {
     let diff = '';
     try { diff = await git(root, ['diff', 'HEAD', '--no-color', '-U3']); }
     catch { diff = await git(root, ['diff', '--no-color', '-U3']).catch(() => ''); }
+    diff += await untrackedDiff(root);
     if (!diff.trim()) {
       vscode.window.showInformationMessage('LLM Copilot: there are no uncommitted changes to review.');
       return;
@@ -83,7 +86,7 @@ export class ReviewCommands implements vscode.Disposable {
     const reviewed = await this.ask('Reviewing changes…', buildReviewChangesPrompt(annotateDiff(diff).slice(0, 30000)));
     if (!reviewed) { return; }
     // The model only sees the first 30,000 characters; the secret scan reads every added line.
-    const findings = reviewed.concat(secretFindings(scanDiff(diff)));
+    const findings = atLeast(reviewed, minimumSeverity()).concat(secretFindings(scanDiff(diff)));
 
     this.diagnostics.clear();
     const byFile = new Map<string, vscode.Diagnostic[]>();
@@ -143,6 +146,30 @@ export class ReviewCommands implements vscode.Disposable {
   }
 
   dispose(): void { this.diagnostics.dispose(); }
+}
+
+function minimumSeverity(): string {
+  return vscode.workspace.getConfiguration('llmCopilot').get<string>('review.minimumSeverity', 'info');
+}
+
+/** New files git does not track yet, which `git diff HEAD` leaves out, as additions. */
+async function untrackedDiff(root: string): Promise<string> {
+  let files: string[];
+  try {
+    files = (await git(root, ['ls-files', '--others', '--exclude-standard', '-z'])).split('\0').filter(Boolean);
+  } catch {
+    return '';
+  }
+  let out = '';
+  for (const file of files.slice(0, 50)) {
+    try {
+      const uri = vscode.Uri.file(path.join(root, file));
+      const stat = await vscode.workspace.fs.stat(uri);
+      if (stat.size > 200 * 1024) { continue; }
+      out += newFileDiff(file, Buffer.from(await vscode.workspace.fs.readFile(uri)).toString('utf8'));
+    } catch { /* gone, or not readable */ }
+  }
+  return out;
 }
 
 function secretFindings(found: SecretFinding[]): (ReviewFinding & { secret: boolean })[] {

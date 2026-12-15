@@ -84,7 +84,7 @@ export function activate(context: vscode.ExtensionContext) {
   const originals = new OriginalContentProvider();
   context.subscriptions.push(vscode.workspace.registerTextDocumentContentProvider(ORIGINAL_SCHEME, originals));
 
-  const chatProvider = new ChatViewProvider(context.extensionUri, () => errorCapture.latest(), originals);
+  const chatProvider = new ChatViewProvider(context.extensionUri, () => errorCapture.latest(), originals, context.workspaceState);
   context.subscriptions.push(
     vscode.window.registerWebviewViewProvider(ChatViewProvider.viewType, chatProvider, {
       webviewOptions: { retainContextWhenHidden: true }
@@ -721,6 +721,12 @@ export function activate(context: vscode.ExtensionContext) {
     vscode.commands.registerCommand('llmCopilot.reviewSelection', () => review.reviewSelection()),
     vscode.commands.registerCommand('llmCopilot.reviewChanges', () => review.reviewChanges()),
     vscode.commands.registerCommand('llmCopilot.clearReview', () => review.clear()),
+    vscode.commands.registerCommand('llmCopilot.forgetAllowedCommands', async () => {
+      const count = await chatProvider.forgetAllowedCommands();
+      vscode.window.showInformationMessage(count
+        ? `LLM Copilot: the agent will ask again before running ${count} command${count === 1 ? '' : 's'} you had allowed.`
+        : 'LLM Copilot: no commands were allowed for the agent.');
+    }),
     vscode.commands.registerCommand('llmCopilot.generatePullRequestDescription', () =>
       generatePullRequestDescription(statusBar)),
     vscode.commands.registerCommand('llmCopilot.suggestTerminalCommand', () =>

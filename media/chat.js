@@ -339,7 +339,8 @@
       const decision = button.getAttribute('data-decision');
       vscode.postMessage({
         type: 'approve', id: card.getAttribute('data-id'), command: card.getAttribute('data-command'),
-        decision: decision === 'skip' ? 'skip' : 'run', always: decision === 'always',
+        decision: decision === 'skip' ? 'skip' : 'run',
+        scope: decision === 'session' || decision === 'workspace' ? decision : undefined,
       });
       card.querySelector('.approval-buttons').textContent = decision === 'skip' ? 'Skipped.' : 'Approved.';
       return;
@@ -532,7 +533,8 @@
         card.innerHTML = '<div>Run this command?</div><pre><code>' + escapeHtml(msg.command) + '</code></pre>' +
           '<div class="approval-buttons">' +
           '<button class="insert-btn primary" data-action="approve" data-decision="run">Run</button>' +
-          '<button class="insert-btn" data-action="approve" data-decision="always">Always run this</button>' +
+          '<button class="insert-btn" data-action="approve" data-decision="session">Allow this session</button>' +
+          (msg.canRemember ? '<button class="insert-btn" data-action="approve" data-decision="workspace">Always in this workspace</button>' : '') +
           '<button class="insert-btn" data-action="approve" data-decision="skip">Skip</button></div>';
         agent.content.appendChild(card);
         break;

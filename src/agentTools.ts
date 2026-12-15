@@ -17,7 +17,8 @@ const EXCLUDE = '**/{node_modules,.git,out,dist,build,target,.venv,venv,__pycach
 const READ_CHUNK = 400;
 const MAX_PROBLEMS = 80;
 
-export type CommandDecision = 'run' | 'skip';
+/** 'blocked' means a rule in llmCopilot.agent.autoApprove refused it without asking. */
+export type CommandDecision = 'run' | 'skip' | 'blocked';
 
 export interface ChangedFile {
   path: string;
@@ -231,7 +232,15 @@ export class WorkspaceAgentTools implements AgentTools {
 
   private async runCommand(call: ToolCall, signal: AbortSignal): Promise<ToolOutcome> {
     const command = stringArg(call, 'command')!;
-    if (await this.confirmCommand(command) !== 'run') {
+    const decision = await this.confirmCommand(command);
+    if (decision === 'blocked') {
+      return {
+        ok: false,
+        output: 'This command is not allowed here (the llmCopilot.agent.autoApprove setting refuses it). Do not try to run it another way; find a different approach or explain what the user needs to do.',
+        summary: `Blocked: ${command}`,
+      };
+    }
+    if (decision !== 'run') {
       return { ok: false, output: 'The user chose not to run this command. Carry on without it, or finish and explain what is left.', summary: `Skipped: ${command}` };
     }
 
